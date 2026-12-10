@@ -10,7 +10,7 @@ import { guardedDelete, keepCopy, askReason } from './recycle.js';
 import { autoMonths } from './monthpick.js';
 autoMonths();   // 3.47: month fields as drop-downs
 import { initOfflineUi, requireOnline } from './offline.js';
-import { PERMS, PERM_LABEL, COMMITTEE_ONLY, permsFor, isCommitteeRecord, can, DEFAULT_AGREEMENT, setRolePolicies, rolePolicy, roleNames, DEFAULT_ROLE_POLICIES, accessEnds, accessEnded, operates, readOnlyCommittee } from './staff.js';
+import { PERMS, PERM_LABEL, COMMITTEE_ONLY, permsFor, isCommitteeRecord, isWebAdmin, isElectedCommittee, can, DEFAULT_AGREEMENT, setRolePolicies, rolePolicy, roleNames, DEFAULT_ROLE_POLICIES, accessEnds, accessEnded, operates, readOnlyCommittee } from './staff.js';
 import {
   loadBilling, loadSite, loadUnits, generateMonth, recordPayment, cancelPayment, addAdjustment, reverseBilledCharge,
   updateUnitDetails, importOpening, rebuildPublicDues,
@@ -30,13 +30,15 @@ import {
 } from './pastreceipts.js';
 import {
   LABEL, ONE_OFF, RECOVERY_HEADS, MAX_PENALTY_PER_YEAR, PREMISES_TYPES, STATUSES, PAYMENT_MODES, CATEGORY_MONTHLY,
-  categoryIdFor, liftGroupFor, LIFT_GROUPS, LIFT_KINDS, addMonths, liftExpenseEndMonth, MAX_INTEREST_PA,
+  categoryIdFor, liftGroupFor, LIFT_GROUPS, LIFT_KINDS, LIFT_ALL, liftsOf, liftLabel, addMonths, liftExpenseEndMonth, MAX_INTEREST_PA,
   interestPeriodsOf, checkInterestPeriods, monthInterestRate, pastInterest, RULES_2026_FROM,
   PARTICULARS, buildContext, mmcRates, computeBill, prepareExtras, extrasForUnit, constructionCostOf,
   financialYear, fyBounds, fyList, longDate,
   todayIST, monthOf, monthBounds, addDays, monthLabel, ddmmyyyy, round
 } from './billing-core.js';
-import { DEFAULT_SITE, MMC_TEMPLATE, DEFAULT_BILLING, AGM_2015_CATEGORIES } from './defaults.js';
+import { uploadNoticeFile, deleteNoticeFile, checkNoticeFile, noticeFileBlob, NOTICE_FILES_MAX } from './noticefiles.js';
+import { BRANDS, DEFAULT_BRAND, applyBrand, applySiteLook } from './sitelook.js';
+import { DEFAULT_SITE, MMC_TEMPLATE, DEFAULT_BILLING, AGM_2015_CATEGORIES, PROFILE, OCTOBER_2026_BILL, OPENING_DATE } from './defaults.js';
 import { loadDriveCfg, driveReady, driveFileUrl, driveCall, prepareFile, toBase64, safeName, driveScriptVersion, DRIVE_SCRIPT_NEEDED } from './drive.js';
 import { TRANSFER_TYPES, DEFAULT_CHECKLISTS, caseProgress, openLetter, LETTERS, libraryFor } from './transfers.js';
 import { FORMS, CHECKLIST_FORMS, formKeyOf, formLine, guideOf } from './forms.js';
@@ -64,7 +66,7 @@ let undertaking = null, agreementMode = 'staff';   // 3.19: current committee un
 // Society's accounts, and give or withdraw the permissions to see other units' amounts and the Society's accounts.
 const APPROVER_ROLES = ['Chairman', 'Secretary', 'Treasurer'];
 // 3.48: of the committee, only those who operate the accounts (Chairman, Treasurer) decide; the others are read-only.
-const isApprover = () => Boolean(me) && me.active !== false && (isCommitteeRecord(me) ? operates(me) : me.role === 'Accountant');
+const isApprover = () => Boolean(me) && me.active !== false && !isWebAdmin(me) && (isCommitteeRecord(me) ? operates(me) : me.role === 'Accountant');
 // 'committee' = may change things as the committee (Chairman, Treasurer); 'committeeView' = any committee member.
 const canDo = (p) => (!p ? true : p === 'committee' ? operates(me) : p === 'committeeView' ? isCommitteeRecord(me)
   : p === 'membersTab' ? can(me, 'members') || isApprover()
@@ -108,6 +110,7 @@ async function refreshCore() {
     canDo('view') ? loadBilling(fb) : Promise.resolve(structuredClone(DEFAULT_BILLING)),
     loadSite(fb)
   ]);
+  applySiteLook(site, 'accounts');   // 4.0: the Society's colour and message banner
 }
 
 // 3.48: a read-only committee member opens every page (and sees everything); the buttons that change things are hidden.
@@ -129,7 +132,23 @@ function loadStep(step) {
   const g = $('#gate');
   if (g && !g.hidden && /^\s*Loading/.test(g.textContent)) g.textContent = `Loading… ${step}`;
 }
+/** 4.0: parts of the page that depend on the society (its lifts; records from before these accounts). */
+function applyProfile() {
+  for (const s of $$('select[data-lift-select]')) {
+    const kind = s.dataset.liftSelect;
+    s.insertAdjacentHTML('beforeend', Object.entries(LIFT_GROUPS).map(([v, n]) => `<option value="${esc(v)}">${esc(n)}</option>`).join('')
+      + (kind === 'contract' || kind === 'all' ? `<option value="${esc(LIFT_ALL)}">${esc(PROFILE.liftsAllOption || 'All lifts')}${kind === 'contract' ? ' (one contract)' : ''}</option>` : ''));
+  }
+  const h = PROFILE.history || {};
+  const hide = (sel, on) => { for (const el of $$(sel)) if (!on) { el.hidden = true; el.dataset.profileHidden = '1'; } };
+  hide('[data-pi-from="2017-04"]', h.pastInterest);
+  hide('#plan-fill', h.approvedPlan);
+  hide('#import-oct, label:has(> #import-oct)', h.octoberBill && OCTOBER_2026_BILL);
+  hide('[data-pane="oldrcpt"]', h.pastReceipts);
+}
+
 async function main() {
+  applyProfile();
   initOfflineUi();
   $('#version-note').textContent = `Software version ${SITE_VERSION}`;
   loadStep('(the Society’s data file from the website)');
@@ -225,7 +244,7 @@ async function startSession(user) {
     if (me.agreementVersion !== agreement.version) { showAgreement(); return; }
   }
   // 3.19: each committee member accepts the committee undertaking (current version) before working.
-  if (isCommitteeRecord(me)) {
+  if (isElectedCommittee(me)) {
     undertaking = await loadUndertaking();
     if (me.undertakingVersion !== undertaking.version && sessionStorage.getItem('undertakingLater') !== `${user.uid}:${undertaking.version}`) { showUndertaking(); return; }
   }
@@ -243,7 +262,7 @@ async function startSession(user) {
   }
   wireOnce();
   route();
-  if (isCommitteeRecord(me)) refreshCommitteeNotice().catch((err) => console.warn('committee notice', err));
+  if (isElectedCommittee(me)) refreshCommitteeNotice().catch((err) => console.warn('committee notice', err));
 }
 
 /* ---------------- staff agreement ---------------- */
@@ -1386,7 +1405,7 @@ function renderUnits() {
   $('#units-rows').innerHTML = rows.map((u) => `<tr>
     <td class="unit">${esc(u.unit)}</td>
     <td>${esc(u.name)}${u.unverified ? '<span class="flag">To verify</span>' : ''}${u.active === false ? ' <span class="status-pill">Not billed</span>' : ''}</td>
-    <td class="type">${esc(catName(u))}</td><td>${liftGroupFor(u) || '—'}</td><td>${esc(u.status || '')}</td>
+    <td class="type">${esc(catName(u))}</td><td>${esc(LIFT_GROUPS[liftGroupFor(u)] || liftGroupFor(u) || '—')}</td><td>${esc(u.status || '')}</td>
     <td class="num">${amt(u.balance)}</td><td class="num">${u.bpm ? fmt(u.bpm) : '—'}</td>
     <td><div class="row-actions"><a class="btn btn-small btn-primary" href="#unitfile" data-file="${esc(u.id)}">Unit file</a><button class="btn btn-small" type="button" data-edit="${esc(u.id)}">Edit</button></div></td></tr>`).join('')
     || `<tr><td colspan="8" class="empty">${units.length ? 'No unit matches.' : 'No units yet. Import the opening balances in Settings.'}</td></tr>`;
@@ -1451,7 +1470,7 @@ async function renderMeasurements() {
       ${n('area', u.carpetArea, 'Carpet area (sq ft)', '0.01')}
       <td data-label="Where the area comes from"><select class="src" name="m_${id}_src" aria-label="${esc(u.unit)} area source">${opts.map((o) => `<option value="${esc(o)}" ${o === src ? 'selected' : ''}>${o ? esc(o) : 'Not set'}</option>`).join('')}</select></td>
       <td data-label="Water usage"><select name="m_${id}_inlets" aria-label="${esc(u.unit)} water usage"><option value="0">No</option><option value="1" ${Number(u.inlets) > 0 ? 'selected' : ''}>Yes</option></select></td>
-      <td data-label="Lift"><select name="m_${id}_lift" aria-label="${esc(u.unit)} lift"><option value="">None</option><option value="C" ${g === 'C' ? 'selected' : ''}>C wing</option><option value="D" ${g === 'D' ? 'selected' : ''}>D wing</option></select></td></tr>
+      <td data-label="Lift"><select name="m_${id}_lift" aria-label="${esc(u.unit)} lift"><option value="">None</option>${Object.entries(LIFT_GROUPS).map(([v, n]) => `<option value="${esc(v)}" ${g === v ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></td></tr>
     <tr class="m-note" data-for="${id}"><td colspan="5">${hint}</td></tr>`;
   }).join('');
   filterMeasurements();
@@ -1527,13 +1546,23 @@ function wireUnits() {
   const af = $('#addunit-form');
   af.block.innerHTML = dues.blocks.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join('');
   af.type.innerHTML = PREMISES_TYPES.map((t) => `<option>${esc(t)}</option>`).join('');
-  af.block.addEventListener('change', () => { if (['GF', 'B'].includes(af.block.value)) af.type.value = af.block.value === 'GF' ? 'Ground-Floor Shop' : 'Basement Shop'; });
+  af.block.addEventListener('change', () => { const ty = PROFILE.typeForBlock?.[af.block.value]; if (ty) af.type.value = ty; });
   af.addEventListener('submit', async (e) => {
     e.preventDefault();
     const fd = new FormData(af);
-    const unit = String(fd.get('unit')).trim().toUpperCase().replace(/\s+/g, ' ');
-    if (!/^[A-Z]{1,2}[ -]?\d{1,3}( ?[A-Z])?$/.test(unit)) return setMsg(af, 'Enter the unit number as printed, e.g. GF 21 or C 504.');
-    const id = unit.replace(/^([A-Z]+)[ -]?/, '$1-').replace(/ /g, '');
+    let unit, id;
+    if (PROFILE.addUnit === 'building') {
+      // the flat number within the chosen building, e.g. Yucca + 1101 → unit "Yucca 1101", id "YUCCA-1101"
+      const flat = String(fd.get('unit')).trim().toUpperCase().replace(/\s+/g, '');
+      if (!/^\d{1,4}[A-Z]?$/.test(flat)) return setMsg(af, 'Enter the flat number as on the door, e.g. 1101.');
+      const b = dues.blocks.find((x) => x.id === String(fd.get('block')));
+      unit = `${b?.name || fd.get('block')} ${flat}`;
+      id = `${fd.get('block')}-${flat}`;
+    } else {
+      unit = String(fd.get('unit')).trim().toUpperCase().replace(/\s+/g, ' ');
+      if (!/^[A-Z]{1,2}[ -]?\d{1,3}( ?[A-Z])?$/.test(unit)) return setMsg(af, 'Enter the unit number as printed, e.g. GF 21 or C 504.');
+      id = unit.replace(/^([A-Z]+)[ -]?/, '$1-').replace(/ /g, '');
+    }
     await busy($('button[type=submit]', af), async () => {
       try {
         const made = await addUnit(fb, { id, unit, block: String(fd.get('block')), type: String(fd.get('type')), name: String(fd.get('name')).trim() }, dues.blocks);
@@ -1678,11 +1707,11 @@ async function openUnit(id) {
 
 let liftList = [];
 const lastBilled = () => billing.lastBilledMonth || billing.lastRun?.month || '';
-const liftName = (l) => (l === 'CD' ? 'C & D wing lifts' : LIFT_GROUPS[l] || l);
+const liftName = (l) => liftLabel(l);
 
 function liftPreview() {
   const f = $('#lift-form');
-  const lifts = f.lift.value === 'CD' ? ['C', 'D'] : [f.lift.value];
+  const lifts = liftsOf(f.lift.value);
   const n = unitsServedBy(units, lifts).length;
   const amount = round(f.amount.value);
   const inst = Math.max(1, round(f.instalments.value) || 1);
@@ -1732,7 +1761,7 @@ function wireLift() {
     if (!data.description.trim()) return setMsg(f, 'Describe the expense, e.g. the work done or the AMC period.');
     if (!(round(data.amount) > 0)) return setMsg(f, 'Enter the amount.');
     if (!data.startMonth) return setMsg(f, 'Choose the bill month to start recovering from.');
-    const lifts = data.lift === 'CD' ? ['C', 'D'] : [data.lift];
+    const lifts = liftsOf(data.lift);
     const n = unitsServedBy(units, lifts).length;
     if (!confirm(`Share ₹ ${fmt(data.amount)} (${data.kind}, ${liftName(data.lift)}) equally among ${n} units from the ${monthLabel(data.startMonth)} bill?`)) return;
     await busy($('button[type=submit]', f), async () => {
@@ -2930,7 +2959,7 @@ async function refreshCommitteeNotice() {
   if (own.state === 'due' || own.state === 'overdue') lines.push(`Your bond in <strong>Form M-20</strong> (Rule 58A, MCS Rules 1961) ${own.state === 'due' ? `is due by <strong>${dmy(own.due)}</strong> (${own.left} day${own.left === 1 ? '' : 's'} left)` : `was due on <strong>${dmy(own.due)}</strong>`}: sign it on stamp paper and hand it to the Secretary.`);
   if (['Chairman', 'Secretary'].includes(me.role)) {
     const adm = await F.getDocs(F.collection(db, 'admins'));
-    const pend = adm.docs.map((d) => ({ uid: d.id, ...d.data() })).filter((x) => isCommitteeRecord(x) && x.active !== false && x.uid !== me.uid)
+    const pend = adm.docs.map((d) => ({ uid: d.id, ...d.data() })).filter((x) => isElectedCommittee(x) && x.uid !== me.uid)
       .map((x) => ({ x, st: m20Status(x) })).filter(({ st }) => st.state === 'due' || st.state === 'overdue' || st.state === 'unknown');
     if (pend.length) lines.push(`M-20 bonds not yet received: ${pend.map(({ x, st }) => `${esc(x.name || x.email)} (${esc(x.role || 'Committee member')}${st.due ? `, due ${dmy(st.due)}` : ', date of taking office not recorded'})`).join('; ')}. <a href="#staff">Record them</a>.`);
     const reg = await F.getDoc(F.doc(db, 'settings', 'committeeRegister')).catch(() => null);
@@ -2951,7 +2980,7 @@ async function renderCommittee() {
   mcRegister = reg?.exists() ? reg.data() : {};
   const users = usr.docs.map((d) => ({ id: d.id, ...d.data() })).filter((u) => !u.removed);
   const usersById = new Map(users.map((u) => [u.id, u]));
-  const committee = staffList.filter((x) => x.kind !== 'staff');   // including past members (inactive)
+  const committee = staffList.filter((x) => x.kind !== 'staff' && x.kind !== 'webadmin');   // including past members (inactive)
   const active = committee.filter((x) => x.active !== false).sort((a, b) => POST_ORDER(a.role) - POST_ORDER(b.role) || (a.name || '').localeCompare(b.name || ''));
   const past = committee.filter((x) => x.active === false);
   const accepted = und.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => (tsDate(b.acceptedAt) || 0) - (tsDate(a.acceptedAt) || 0));
@@ -3020,7 +3049,7 @@ async function siteCommitteeSet(fn) {
 }
 /** Single posts: offer to move the present holder to Committee member. Returns false if the committee member cancels. */
 function holderOf(post, exceptUid) {
-  return SINGLE_POSTS.includes(post) ? staffList.find((x) => isCommitteeRecord(x) && x.active !== false && x.role === post && x.uid !== exceptUid) : null;
+  return SINGLE_POSTS.includes(post) ? staffList.find((x) => isElectedCommittee(x) && x.role === post && x.uid !== exceptUid) : null;
 }
 async function openDriveCopy(payload) {
   const w = window.open('', '_blank');
@@ -3577,7 +3606,7 @@ async function saveSite(patch) {
 function renderNoticeAdmin() {
   const list = [...(site.notices || [])].sort((a, b) => b.date.localeCompare(a.date));
   $('#notice-admin-list').innerHTML = list.map((n) => `<div class="notice-admin">
-    <div><p><strong>${esc(n.title)}</strong></p><p class="muted">${fmtDate(n.date)}: ${esc(n.summary)}</p></div>
+    <div><p><strong>${esc(n.title)}</strong></p><p class="muted">${fmtDate(n.date)}: ${esc(n.summary)}${n.attachments?.length ? ` · 📎 ${n.attachments.map((a) => esc(a.name)).join(', ')}` : ''}</p></div>
     <button class="btn btn-small btn-danger" type="button" data-del-notice="${esc(n.id)}">Remove</button></div>`).join('')
     || '<p class="muted">No notices published yet.</p>';
 }
@@ -3630,6 +3659,7 @@ async function loadWebsite() {
   renderNoticeAdmin();
   committeeDraft = structuredClone(site.committee?.length ? site.committee : [{ role: 'Chairman' }, { role: 'Secretary' }, { role: 'Treasurer' }]);
   renderCommitteeRows();
+  fillLookForm();
   const sf = $('#show-form'), show = site.show || {};
   ['committee', 'auditCommittee', 'allDuesOption'].forEach((k) => (sf[k].checked = show[k] === true));
   const cf = $('#contact-form');
@@ -3695,11 +3725,9 @@ function wireInterestPeriods() {
     }
   });
   $('#ip-add').addEventListener('click', () => { ipDraft = readIp(); ipDraft.push({ from: '', rate: '', ref: '' }); renderIp(); });
-  // As resolved by the members on 13/04/2013 (Ref. RES_PASSED/130413/002, item 9) and confirmed at the AGM of 25/01/2015;
-  // 12% from 01/07/2026 under the MCS (Amendment) Rules, 2026.
+  // The society's usual rate periods (PROFILE.interestDraft in defaults.js).
   $('#ip-suggest').addEventListener('click', () => {
-    ipDraft = [{ from: '2013-04-13', rate: 18, ref: 'Members’ meeting 13/04/2013 (Ref. RES_PASSED/130413/002, item 9): 18% per year for late payment, i.e. beyond the calendar month, effective April 2013; continued with the maintenance of the AGM of 25/01/2015 (minutes 25/02/2015, effective 01/04/2015)' },
-      { from: '2026-07-01', rate: 12, ref: 'MCS (Amendment) Rules, 2026, Rule 106C-12(4)-6 (notified 18/07/2026): maximum 12% simple p.a.; maintenance unchanged as per the AGM of 25/01/2015; General Body resolution dated __' }];
+    ipDraft = (PROFILE.interestDraft || []).map((x) => ({ ...x }));
     renderIp();
   });
   $('#ip-rows').addEventListener('click', (e) => { const b = e.target.closest('[data-ip-del]'); if (b) { ipDraft = readIp(); ipDraft.splice(Number(b.dataset.ipDel), 1); renderIp(); } });
@@ -3718,7 +3746,7 @@ function renderCommitteeRows() {
   $('#committee-fields').innerHTML = committeeDraft.map((c, i) => `<div class="committee-row" data-i="${i}">
     <label>Role<input type="text" data-f="role" list="committee-roles" value="${esc(c.role || '')}"></label>
     <label>Name<input type="text" data-f="name" value="${esc(c.name || '')}"></label>
-    <label>Unit (optional)<input type="text" data-f="unit" list="committee-units" value="${esc(c.unit || '')}" placeholder="e.g. C 202"></label>
+    <label>Unit (optional)<input type="text" data-f="unit" list="committee-units" value="${esc(c.unit || '')}" placeholder="e.g. C 402"></label>
     <label>Phone<input type="tel" data-f="phone" value="${esc(c.phone || '')}"></label>
     <div class="committee-actions">
       <button class="btn btn-small" type="button" data-cm="up" ${i === 0 ? 'disabled' : ''} aria-label="Move ${esc(c.name || c.role || 'this person')} up">↑</button>
@@ -3728,7 +3756,39 @@ function renderCommitteeRows() {
   $('#committee-units').innerHTML = units.map((u) => `<option value="${esc(u.unit)}">${esc(u.name || '')}</option>`).join('');
 }
 
+/* 4.0: the Society's colour and the message banner (public/site.theme, public/site.banner) */
+function fillLookForm() {
+  const lf = $('#look-form');
+  if (!lf) return;
+  const cur = BRANDS[site?.theme] ? site.theme : DEFAULT_BRAND;
+  $('#theme-picks').innerHTML = Object.entries(BRANDS).map(([k, b]) => `<label><input type="radio" name="theme" value="${k}" ${k === cur ? 'checked' : ''}><span class="sw" style="background:${b.colour}"></span>${esc(b.label)}</label>`).join('');
+  const b = { on: false, text: '', tone: 'warn', place: 'top', link: '', linkText: '', until: '', onAccounts: false, audience: 'all', ...(site?.banner || {}) };
+  lf.on.checked = Boolean(b.on); lf.text.value = b.text || ''; lf.tone.value = b.tone || 'warn'; lf.place.value = b.place || 'top';
+  lf.until.value = b.until || ''; lf.link.value = b.link || ''; lf.linkText.value = b.linkText || ''; lf.onAccounts.checked = Boolean(b.onAccounts);
+  lf.audience.value = b.audience === 'signedIn' ? 'signedIn' : 'all';
+}
+function wireLook() {
+  const lf = $('#look-form');
+  lf.addEventListener('change', (e) => { if (e.target.name === 'theme') applyBrand(e.target.value); });   // preview
+  lf.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const theme = lf.querySelector('input[name=theme]:checked')?.value || DEFAULT_BRAND;
+    const banner = { on: lf.on.checked, text: lf.text.value.trim(), tone: lf.tone.value, place: lf.place.value, until: lf.until.value,
+      link: lf.link.value.trim(), linkText: lf.linkText.value.trim(), onAccounts: lf.onAccounts.checked, audience: lf.audience.value === 'signedIn' ? 'signedIn' : 'all' };
+    if (banner.on && !banner.text) return setMsg(lf, 'Type the message, or untick “Show a message”.');
+    if (banner.link && !/^https?:\/\/|^#|^[\w-]+\.html/.test(banner.link)) return setMsg(lf, 'The link must start with https:// or # (e.g. #notices).');
+    await busy($('button[type=submit]', lf), async () => {
+      try {
+        await saveSite({ theme, banner });
+        applySiteLook(site, 'accounts');
+        setMsg(lf, `Saved. The website now uses ${BRANDS[theme].label}${banner.on ? ' and shows the message' : ''}.`, true);
+      } catch (err) { setMsg(lf, esc(errorText(err))); }
+    });
+  });
+}
+
 function wireWebsite() {
+  wireLook();
   wireInterestPeriods();
   $('#committee-add').addEventListener('click', () => {
     committeeDraft = readCommitteeRows();
@@ -3764,12 +3824,23 @@ function wireWebsite() {
     if (!fd.get('title') || !fd.get('summary') || !body.length) return setMsg(nf, 'Fill in the title, summary and full text.');
     await busy($('button', nf), async () => {
       try {
-        const notice = { id: `n${Date.now()}`, date: String(fd.get('date')), title: String(fd.get('title')).trim(), summary: String(fd.get('summary')).trim(), body };
+        const date = String(fd.get('date'));
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('Choose the notice’s date.');
+        const files = [...(nf.elements.namedItem('files')?.files || [])];
+        if (files.length > NOTICE_FILES_MAX) throw new Error(`Attach at most ${NOTICE_FILES_MAX} files.`);
+        files.forEach(checkNoticeFile);
+        const notice = { id: `n${Date.now()}`, date, title: String(fd.get('title')).trim(), summary: String(fd.get('summary')).trim(), body };
+        // 4.0: attachments are saved first, then the notice that lists them.
+        const attachments = [];
+        for (const [i, f] of files.entries()) {
+          attachments.push(await uploadNoticeFile(fb, f, notice.id, (k, n) => setMsg(nf, `Attaching ${i + 1} of ${files.length}: ${esc(f.name)} (${k} of ${n})…`, true)));
+        }
+        if (attachments.length) notice.attachments = attachments;
         await saveSite({ notices: [...(site.notices || []), notice] });
         nf.reset();
         nf.date.value = todayIST();
         renderNoticeAdmin();
-        setMsg(nf, 'Notice published on the website.', true);
+        setMsg(nf, `Notice published on the website${notice.attachments ? `, with ${notice.attachments.length} attachment${notice.attachments.length === 1 ? '' : 's'}` : ''}.`, true);
       } catch (err) { setMsg(nf, esc(errorText(err))); }
     });
   });
@@ -3778,8 +3849,14 @@ function wireWebsite() {
     if (!b) return;
     const n = (site.notices || []).find((x) => x.id === b.dataset.delNotice);
     try {
-      if (!await guardedDelete(fb, { kind: 'Website notice', title: n?.title || n?.text?.slice(0, 60) || b.dataset.delNotice, data: n, question: 'Remove this notice from the website?' },
-        () => saveSite({ notices: (site.notices || []).filter((x) => x.id !== b.dataset.delNotice) }))) return;
+      // 4.0: its attachments go to the Recycle Bin with it, then are removed.
+      const files = [];
+      for (const a of n?.attachments || []) { try { const bl = await noticeFileBlob(fb, a); files.push(new File([bl], a.name, { type: a.mime })); } catch (err) { console.warn('attachment copy', err); } }
+      if (!await guardedDelete(fb, { kind: 'Website notice', title: n?.title || n?.text?.slice(0, 60) || b.dataset.delNotice, data: n, files, question: n?.attachments?.length ? 'Remove this notice and its attachments from the website?' : 'Remove this notice from the website?' },
+        async () => {
+          await saveSite({ notices: (site.notices || []).filter((x) => x.id !== b.dataset.delNotice) });
+          for (const a of n?.attachments || []) await deleteNoticeFile(fb, a).catch((err) => console.warn('attachment', err));
+        })) return;
       renderNoticeAdmin();
     } catch (err) { alert(errorText(err)); }
   });
@@ -3812,7 +3889,7 @@ const SOCIETY_FIELDS = [
 
 /* ----- Monthly Maintenance Calculation ----- */
 let draftExp = [];
-const APPLIES = [['all', 'All units'], ['C', 'C wing lift units'], ['D', 'D wing lift units'], ['CD', 'All lift units']];
+const APPLIES = [['all', 'All units'], ...Object.entries(LIFT_GROUPS).map(([g, n]) => [g, `${n} units`]), [LIFT_ALL, 'All lift units']];
 
 function renderMmcRows() {
   $('#mmc-rows').innerHTML = draftExp.map((e, i) => `<tr>
@@ -3846,8 +3923,7 @@ function mmcSummary() {
   const noInlets = active.filter((u) => !(Number(u.inlets) > 0)).length;
   $('#mmc-summary').innerHTML = `<dl>
     <dt>Common expenses ÷ units</dt><dd>₹ ${fmt(r.serviceTotal)} ÷ ${ctx.units} = ₹ ${fmt(r.service)} service charge per unit</dd>
-    <dt>C wing lift</dt><dd>₹ ${fmt(r.liftTotal.C)}${r.liftTotal.CD ? ` + share of ₹ ${fmt(r.liftTotal.CD)}` : ''} ÷ ${ctx.lift.C || 0} units = ₹ ${fmt(r.lift.C)} per unit</dd>
-    <dt>D wing lift</dt><dd>₹ ${fmt(r.liftTotal.D)}${r.liftTotal.CD ? ` + share of ₹ ${fmt(r.liftTotal.CD)}` : ''} ÷ ${ctx.lift.D || 0} units = ₹ ${fmt(r.lift.D)} per unit</dd>
+    ${Object.entries(LIFT_GROUPS).map(([g, n]) => `<dt>${esc(n)}</dt><dd>₹ ${fmt(r.liftTotal[g])}${r.liftTotal[LIFT_ALL] ? ` + share of ₹ ${fmt(r.liftTotal[LIFT_ALL])}` : ''} ÷ ${ctx.lift[g] || 0} units = ₹ ${fmt(r.lift[g])} per unit</dd>`).join('')}
     <dt>Water</dt><dd>₹ ${fmt(mmc.waterMonthly)} ÷ ${ctx.inlets} units using water = ₹ ${fmt(r.waterPerInlet)} per unit${noInlets ? ` <span class="muted">(${noInlets} units marked No pay none)</span>` : ''}</dd>
     <dt>Carpet area entered</dt><dd>${fmt(ctx.area)} sq ft${noArea ? ` <span class="warn">${noArea} units have no area entered</span>` : ''}</dd>
     <dt>Sinking / repairs funds</dt><dd>${mmc.costPerSqft ? `₹ ${fmt(mmc.costPerSqft)}/sq ft × area × ${billing.sinkingPct}% and ${billing.repairsPct}% ÷ 12` : 'Enter construction cost per sq ft'}</dd>
@@ -4083,7 +4159,7 @@ function wireSettings() {
         billing = await loadBilling(fb);
         renderMmcRows();
         mmcSummary();
-        setMsg(mf, method === 'mmc' ? 'Saved. New bills are calculated as per the 2026 Rules.' : 'Saved. New bills still use the AGM 2015 category rates.', true);
+        setMsg(mf, method === 'mmc' ? 'Saved. New bills are calculated as per the 2026 Rules.' : 'Saved. New bills use the AGM 2015 category rates.', true);
       } catch (err) { setMsg(mf, esc(errorText(err))); }
     });
   });
@@ -4265,7 +4341,7 @@ async function loadStaff() {
       : x.agreementVersion === agreement.version ? `<span class="pill-ok">v${x.agreementVersion} accepted</span><br><span class="muted">${esc(tsText(x.agreementAcceptedAt))}</span>`
       : `<span class="warn">${x.agreementVersion ? `Accepted v${x.agreementVersion}; v${agreement.version} pending` : 'Not yet accepted'}</span>`;
     return `<tr><td><strong>${esc(x.name || x.email || x.uid)}</strong><br><span class="muted">${esc(x.email || '')}</span></td>
-      <td>${esc(committee ? `Committee${x.role ? ' – ' + x.role : ''}` : x.role)}</td>
+      <td>${esc(isWebAdmin(x) ? 'Website administrator (full access)' : committee ? `Committee${x.role ? ' – ' + x.role : ''}` : x.role)}</td>
       <td>${esc(accessSummary(x))}</td><td>${agr}</td><td>${esc(tsText(x.lastLoginAt))}</td>
       <td>${x.active === false ? '<span class="warn">Suspended</span>' : accessEnded(x) ? `<span class="warn">Ended ${esc(dateShort(accessEnds(x)))}</span>`
         : accessEnds(x) ? `Active until ${esc(dateShort(accessEnds(x)))}` : 'Active'}</td>
@@ -4776,7 +4852,7 @@ let dupPays = [], dupRows = [];
 const DUP_SRC = { web: 'These accounts', tally: 'Tally', old: 'Past committee' };
 const r2 = (n) => Math.round(n * 100) / 100;
 /** Name in a Tally ledger title such as "C 202 Mr Om Prakash Singh". */
-const tallyName = (t) => String(t || '').replace(/^\s*(GF|A|B|C|D)\s*-?\s*\d+\s*[AB]?(?![A-Za-z])\s*/i, '').trim();
+const tallyName = (t) => String(t || '').replace(PROFILE.ledgerPrefix, '').trim();
 
 function buildDupRows() {
   const rows = [];
@@ -4992,7 +5068,7 @@ function renderMemberDocsPane() {
   $('#uf-agreements').innerHTML = ufCache.agreements.map((a) => `<tr><td>${esc(a.signedName)}<span class="sub">${esc(a.email)}${a.relation ? `, ${esc(relationLabel(a.relation))}` : ''}</span></td>
       <td>${esc(a.version)}</td><td>${whenShort(a.acceptedAt)}</td>
       <td>${a.pdf ? `<button class="doc-chip" type="button" data-doc="agreements" data-rid="${esc(a.id)}" data-fid="${esc(a.pdf.id)}">📎 PDF</button>` : '<span class="muted">Not saved yet</span>'}
-        <span class="sub">${a.emailed ? `Emailed to ${esc(a.emailedTo)}` : a.emailNote ? `Not emailed: ${esc(a.emailNote)}` : ''}${a.resentAt ? `; sent again ${whenShort(a.resentAt)}` : ''}</span></td>
+        <span class="sub">${a.emailed ? `Emailed to ${esc(a.emailedTo)}${a.emailNote ? ` (${esc(a.emailNote)})` : ''}` : a.emailNote ? `Not emailed: ${esc(a.emailNote)}` : ''}${a.resentAt ? `; sent again ${whenShort(a.resentAt)}` : ''}</span></td>
       <td>${canDo('members') ? `<button class="btn btn-small" type="button" data-resend="${esc(a.id)}">Send copy again</button>` : ''}</td></tr>`).join('')
     || '<tr><td colspan="5" class="empty">No one from this unit has accepted the portal agreement yet.</td></tr>';
 }
@@ -5048,7 +5124,7 @@ async function resendAgreement(id, btn, msg = $('#uf-mdocs-msg'), after = async 
       const { F, db } = fb;
       await F.updateDoc(F.doc(db, 'memberAgreements', id), { pdf: r.pdf, emailed: Boolean(r.emailed), emailedTo: r.emailedTo || '', cc: r.cc || '', emailNote: r.note || '', resentAt: F.serverTimestamp(), resentBy: uid });
       msg.className = 'form-msg ok';
-      msg.textContent = r.emailed ? `Copy emailed to ${r.emailedTo}, with a copy to ${r.cc}.` : `Saved in the unit’s Agreements folder, but not emailed: ${r.note}`;
+      msg.textContent = r.held ? `Member emails are off: the copy was sent to ${r.emailedTo} only.` : r.emailed ? `Copy emailed to ${r.emailedTo}, with a copy to ${r.cc}.` : `Saved in the unit’s Agreements folder, but not emailed: ${r.note}`;
       if (!r.emailed) msg.className = 'form-msg';
       await after();
     } catch (err) { msg.className = 'form-msg'; msg.textContent = errorText(err); }
@@ -5648,7 +5724,7 @@ async function loadReports() {
   const sel = $('#rp-fy');
   auditCache = await loadAuditYears(fb).catch(() => []);
   // Audited accounts go back to 2011-12; Tally history starts 1 Apr 2018.
-  const first = auditCache.length ? auditCache[0].from : '2018-04-01';
+  const first = auditCache.length ? auditCache[0].from : PROFILE.booksFrom || OPENING_DATE;
   const fys = fyList(first, todayIST());
   if (!sel.options.length) {
     sel.innerHTML = fys.map((f) => `<option value="${f}">${f} (1 Apr ${f.slice(0, 4)} – 31 Mar ${Number(f.slice(0, 4)) + 1})</option>`).join('');
@@ -6087,7 +6163,7 @@ function renderAuditMembers(head) {
 async function renderTrend(head) {
   const body = $('#rp-body');
   const audits = rpData.audits;
-  const ledgerYears = fyList('2018-04-01', todayIST()).reverse();
+  const ledgerYears = fyList(PROFILE.booksFrom || OPENING_DATE, todayIST()).reverse();
   const oldBy = {};
   for (const list of Object.values(rpData.oldAll || {})) for (const r of list) if (towardDues(r)) oldBy[r.fy] = (oldBy[r.fy] || 0) + r.amount;
   const rows = audits.map((a) => ({ fy: a.fy, src: 'Audited', cls: a.auditClass, income: a.income, exp: a.expenditure, surplus: a.surplus,
@@ -6114,7 +6190,7 @@ async function renderTrend(head) {
 /* ---------------- Settings: load audited accounts ---------------- */
 
 function wireAuditImport() {
-  $('#audit-box').hidden = !canDo('committee');
+  $('#audit-box').hidden = !canDo('committee') || !PROFILE.history?.auditedAccounts;
   $('#audit-import').addEventListener('click', async (e) => {
     const btn = e.currentTarget;   // captured before any await (currentTarget is cleared afterwards)
     const msg = $('#audit-msg'), file = $('#audit-file').files[0];
@@ -6259,7 +6335,7 @@ function wireOldReceipts() {
 }
 
 function wirePastReceiptImport() {
-  $('#pr-box').hidden = !canDo('committee');
+  $('#pr-box').hidden = !canDo('committee') || !PROFILE.history?.pastReceipts;
   $('#pr-import').addEventListener('click', async (e) => {
     const btn = e.currentTarget;
     const msg = $('#pr-msg'), file = $('#pr-file').files[0];

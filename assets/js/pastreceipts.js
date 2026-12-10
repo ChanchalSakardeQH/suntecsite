@@ -10,6 +10,7 @@
 // verify.state: 'unchecked' | 'verified' (matches the receipt book) | 'corrected' (changed after checking) | 'disputed'
 
 import { fyBounds, financialYear } from './billing-core.js';
+import { PROFILE } from './defaults.js';
 import { auditNow, diffFields } from './audit.js';
 
 /** Heads that are part of the member's maintenance account. Other heads are shown but don't change the dues balance. */
@@ -123,7 +124,7 @@ const r2 = (n) => Math.round(n * 100) / 100;
  */
 export function preLedger(unitId, audits, receipts) {
   if (!audits?.length) return null;
-  const shop = /^(B|GF)-/.test(unitId);
+  const shop = PROFILE.isShop(unitId);
   const out = [];
   let bal = 0, lastKnown = 0, pendingYears = [];
   for (const a of audits) {

@@ -7,6 +7,8 @@
  * non-occupancy, interest and other charges approved by the General Body.
  * optional: printed only when the bill has an amount under that head.
  */
+import { PROFILE } from './defaults.js';
+
 export const PARTICULARS = [
   ['maintenance', 'Maintenance / Service Charges'],
   ['sinking', 'Sinking Fund'],
@@ -54,14 +56,8 @@ export const RECOVERY_HEADS = ['conveyance', 'recovery', 'chequeReturn', 'penalt
 /** Penalty for breach of bye-laws: at most Rs 5,000 a year (Bye-law 165). */
 export const MAX_PENALTY_PER_YEAR = 5000;
 
-export const PREMISES_TYPES = [
-  'Residential Flat',
-  'Residential, using as Commercial',
-  'Commercial Office',
-  'Hotel Terrace',
-  'Ground-Floor Shop',
-  'Basement Shop'
-];
+/** Premises types of this society's units (its profile in defaults.js). */
+export const PREMISES_TYPES = [...PROFILE.premisesTypes];
 
 export const STATUSES = ['Own Occupied', 'Rented', 'Tenant', 'Commercial'];
 /** Statuses that attract non-occupancy charges (premises let out). */
@@ -133,15 +129,15 @@ export function fyList(firstIso, todayIso) {
 
 /* ---------- numbering ---------- */
 
-/** "C 402" + 2026-11-01 → "C402/01112026" (same pattern as the October 2026 bills). */
+/** "C 402" + 2026-11-01 → "C402/01112026" (the unit part as the society's profile writes it, then the bill date). */
 export function billNumber(unitLabel, billDate) {
-  return `${unitLabel.replace(/\s+/g, '')}/${billDate.slice(8, 10)}${billDate.slice(5, 7)}${billDate.slice(0, 4)}`;
+  return `${PROFILE.billUnit(unitLabel)}/${billDate.slice(8, 10)}${billDate.slice(5, 7)}${billDate.slice(0, 4)}`;
 }
 
 export const billId = (unitId, monthKey) => `${unitId}_${monthKey}`;
 
 export function receiptNumber(fy, seq) {
-  return `SS/${fy}/${pad(seq, 4)}`;
+  return `${PROFILE.receiptPrefix}/${fy}/${pad(seq, 4)}`;
 }
 
 /* ---------- amounts ---------- */
@@ -156,32 +152,31 @@ export function money(n, { slash = true } = {}) {
   return inr.format(n) + (slash ? '/-' : '');
 }
 
-/** Charge category of a unit: the one set on the unit, else a best guess from its type and wing. */
-/** Units whose AGM category isn't obvious from their premises type. */
-export const UNIT_CATEGORY = { 'D-101A': 'DCLINIC', 'D-101B': 'DCLINIC', 'D-201': 'DCOM', 'D-202': 'DCOM' };
+/** Units whose charge category isn't obvious from their premises type. */
+export const UNIT_CATEGORY = { ...(PROFILE.unitCategory || {}) };
 
+/** Charge category of a unit: the one set on the unit, else a best guess from its type (the society's profile). */
 export function categoryIdFor(unit) {
   if (unit.category) return unit.category;
   if (UNIT_CATEGORY[unit.id]) return UNIT_CATEGORY[unit.id];
-  const t = unit.type || '';
-  if (t === 'Residential Flat') return 'RES';
-  if (t === 'Residential, using as Commercial') return 'RESCOM';
-  if (t === 'Commercial Office') return unit.block === 'D' ? 'DCOM' : 'RESCOM';
-  if (t === 'Hotel Terrace') return 'DCOM';
-  if (/Shop/.test(t)) return 'SHOP_DRY';
-  return 'RES';
+  return PROFILE.categoryFor(unit) || 'RES';
 }
 
-/** Lifts in the society. Each unit is served by at most one. */
-export const LIFT_GROUPS = { C: 'C wing lift', D: 'D wing lift' };
+/** Lifts in the society (code → name). Each unit is served by at most one group. */
+export const LIFT_GROUPS = { ...PROFILE.lifts };
+/** Code of a lift expense or MMC line shared by the units of all lifts ('CD' and 'ALL' are both understood). */
+export const LIFT_ALL = PROFILE.liftsAll || 'ALL';
+const isAllLifts = (l) => l === LIFT_ALL || l === 'CD' || l === 'ALL';
+/** The lift groups a lift code covers. */
+export const liftsOf = (l) => (isAllLifts(l) ? Object.keys(LIFT_GROUPS) : [l]);
+/** Name of a lift code, e.g. "C wing lift", "C & D wing lifts". */
+export const liftLabel = (l) => (isAllLifts(l) ? PROFILE.liftsAllLabel || 'All lifts' : LIFT_GROUPS[l] || l);
 export const LIFT_KINDS = ['AMC', 'Repair', 'Wear & tear / parts', 'Licence / inspection', 'Electricity', 'Other'];
 
-/** Which lift serves a unit: set on the unit, else C wing → C lift, D wing → D lift, others none. */
+/** Which lift serves a unit: set on the unit, else as the society's profile says (e.g. its wing's or building's). */
 export function liftGroupFor(unit) {
   if (unit.liftGroup !== undefined && unit.liftGroup !== null) return unit.liftGroup;
-  if (unit.block === 'C') return unit.hasLift === false ? '' : 'C';
-  if (unit.block === 'D') return 'D';
-  return '';
+  return PROFILE.liftFor(unit) || '';
 }
 export const hasLift = (unit) => Boolean(liftGroupFor(unit));
 
@@ -222,7 +217,7 @@ export const liftExpenseEndMonth = (exp) => addMonths(exp.startMonth, Math.max(1
  */
 export function buildContext(units) {
   const active = units.filter((u) => u.active !== false);
-  const lift = { C: 0, D: 0 };
+  const lift = Object.fromEntries(Object.keys(LIFT_GROUPS).map((g) => [g, 0]));
   let inlets = 0, area = 0;
   for (const u of active) {
     const g = liftGroupFor(u);
@@ -236,24 +231,27 @@ export function buildContext(units) {
 /**
  * Per-unit rates under the 2026 Rules (Rule 106C-12, Bye-laws 65–71):
  *  service charge  = monthly common expenses ÷ number of units (equal contribution)
- *  lift            = monthly lift expenses ÷ units served by that lift (shops without lift excluded)
+ *  lift            = monthly lift expenses ÷ units served by that lift (units without a lift excluded)
  *  water           = monthly water expenses ÷ number of units using water (Water usage = Yes)
  */
 export function mmcRates(settings, ctx) {
   const m = settings?.mmc || {};
   let serviceTotal = 0;
-  const liftTotal = { C: 0, D: 0, CD: 0 };
+  const groups = Object.keys(LIFT_GROUPS);
+  // liftTotal[LIFT_ALL]: lines shared by the units of all lifts ('CD' / 'ALL' in older settings)
+  const liftTotal = { ...Object.fromEntries(groups.map((g) => [g, 0])), [LIFT_ALL]: 0 };
   for (const it of m.expenses || []) {
     const a = Number(it.monthly) || 0;
-    if (it.appliesTo === 'C' || it.appliesTo === 'D' || it.appliesTo === 'CD') liftTotal[it.appliesTo] += a;
+    const k = isAllLifts(it.appliesTo) ? LIFT_ALL : it.appliesTo;
+    if (k in liftTotal) liftTotal[k] += a;
     else serviceTotal += a;
   }
-  const liftUnits = (ctx.lift.C || 0) + (ctx.lift.D || 0);
-  const liftFor = (g) => (ctx.lift[g] ? liftTotal[g] / ctx.lift[g] : 0) + (liftUnits ? liftTotal.CD / liftUnits : 0);
+  const liftUnits = groups.reduce((n, g) => n + (ctx.lift?.[g] || 0), 0);
+  const liftFor = (g) => (ctx.lift?.[g] ? liftTotal[g] / ctx.lift[g] : 0) + (liftUnits ? liftTotal[LIFT_ALL] / liftUnits : 0);
   return {
     serviceTotal, liftTotal,
     service: ctx.units ? round(serviceTotal / ctx.units) : 0,
-    lift: { C: round(liftFor('C')), D: round(liftFor('D')) },
+    lift: Object.fromEntries(groups.map((g) => [g, round(liftFor(g))])),
     waterPerInlet: ctx.inlets ? round((Number(m.waterMonthly) || 0) / ctx.inlets) : 0
   };
 }

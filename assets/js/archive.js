@@ -9,6 +9,7 @@
 //   auditYears/{fy}               audited figures for one financial year (see importAuditedAccounts)
 
 import { fyList, fyBounds } from './billing-core.js';
+import { OPENING_DATE, PROFILE } from './defaults.js';
 
 const PART = 900 * 1024;          // bytes per part (document size limit is 1 MiB)
 export const MAX_DOC_MB = 15;     // keep uploads small; scans should be compressed first
@@ -119,8 +120,8 @@ export function namePeriods(list) {
  * then each later year from the unit ledger (Tally history + these accounts). The current year
  * shows the balance so far. amount: Dr +, Cr −; null = not available.
  */
-export function yearEndRows(unitId, audits, entries, today, takeover = '2026-09-30') {
-  const shop = /^(B|GF)-/.test(unitId);
+export function yearEndRows(unitId, audits, entries, today, takeover = OPENING_DATE) {
+  const shop = PROFILE.isShop(unitId);
   const rows = audits.map((a) => {
     const r = (a.dues || []).find((d) => d.unitId === unitId);
     const known = r || a.duesComplete || shop;
@@ -128,7 +129,7 @@ export function yearEndRows(unitId, audits, entries, today, takeover = '2026-09-
       note: known ? '' : 'Residential list missing from this year’s audit file' };
   });
   const lastAudit = audits.length ? audits[audits.length - 1].to : '';
-  for (const fy of fyList('2018-04-01', today).reverse()) {
+  for (const fy of fyList(PROFILE.booksFrom || OPENING_DATE, today).reverse()) {
     const { to } = fyBounds(fy);
     if (to <= lastAudit) continue;
     const ended = to < today;

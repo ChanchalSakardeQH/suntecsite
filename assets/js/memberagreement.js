@@ -6,6 +6,8 @@
  * The default text below is Version 1.0 as reviewed on 17/11/2026 (same text as the Society's Agreement document).
  * It must be vetted by the Society's advocate and adopted by Managing Committee resolution before it is published.
  */
+import * as SOC from './defaults.js';
+
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 export const SOCIETY = {
@@ -287,7 +289,7 @@ export function requiredVersion(settings, p) {
  * law (MCS Act 1960, the Maharashtra Rent Control Act 1999, police intimation orders) and adopted by resolution
  * before it is published.
  */
-export const DEFAULT_TENANT_AGREEMENT = {
+const BUILT_IN_TENANT_AGREEMENT = {
   title: 'Tenant Agreement and Undertaking',
   audience: 'tenant',
   intro: [
@@ -355,6 +357,14 @@ export const DEFAULT_TENANT_AGREEMENT = {
   ],
   closing: 'I have read this agreement, I have given complete and true information, and I agree to follow it for as long as I occupy the unit.'
 };
+/**
+ * 4.0: a society may have its own tenant text (TENANT_AGREEMENT in defaults.js: title, intro, sections, closing); the
+ * sections on the website and app, and on breach, are added after its own.
+ */
+export const DEFAULT_TENANT_AGREEMENT = SOC.TENANT_AGREEMENT
+  ? { audience: 'tenant', ...SOC.TENANT_AGREEMENT,
+    sections: [...SOC.TENANT_AGREEMENT.sections, ...BUILT_IN_TENANT_AGREEMENT.sections.filter((x) => /^Use of the Society’s website|^Breach/.test(x.heading))] }
+  : BUILT_IN_TENANT_AGREEMENT;
 
 export const TENANT_DECLARATION = [
   'I have read the whole Tenant Agreement and Undertaking and I accept it.',

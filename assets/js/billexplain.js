@@ -6,7 +6,7 @@
  */
 import { mergeLedger } from './accounts.js';
 import { preLedger, loadPastReceipts } from './pastreceipts.js';
-import { financialYear, money, ddmmyyyy, monthLabel, LIFT_GROUPS, LABEL, liftGroupFor } from './billing-core.js';
+import { financialYear, money, ddmmyyyy, monthLabel, LIFT_GROUPS, LABEL, liftGroupFor, liftLabel } from './billing-core.js';
 import { esc } from './data.js';
 import { DUES_DAYS } from './memberagreement.js';
 
@@ -196,7 +196,7 @@ export function explainHTML(b, data, site, basis = '') {
 
   // This month's charges
   const lines = (b.lines || []).map((l) => `<tr><td>${esc(l.label || LABEL[l.code] || l.code)}</td><td>${esc(l.detail || (l.code === 'interest' ? '' : 'Rate fixed by the General Body'))}</td><td class="num">${rs(l.amount)}</td></tr>`).join('');
-  const liftNotes = (b.liftNotes || []).map((n) => `<li>${esc(n.lift === 'CD' ? 'C & D wing lifts' : LIFT_GROUPS[n.lift] || n.lift)} – ${esc(n.kind)}${n.description ? `: ${esc(n.description)}` : ''}, ${rs(n.amount)} ÷ ${n.units} units${n.instalment !== '1/1' ? `, instalment ${esc(n.instalment)}` : ''} = ${rs(n.share)}</li>`).join('');
+  const liftNotes = (b.liftNotes || []).map((n) => `<li>${esc(liftLabel(n.lift))} – ${esc(n.kind)}${n.description ? `: ${esc(n.description)}` : ''}, ${rs(n.amount)} ÷ ${n.units} units${n.instalment !== '1/1' ? `, instalment ${esc(n.instalment)}` : ''} = ${rs(n.share)}</li>`).join('');
 
   // Penal interest
   const interestLine = (b.lines || []).find((l) => l.code === 'interest');

@@ -3,10 +3,10 @@
 
 import {
   computeBill, billNumber, billId, monthBounds, financialYear, receiptNumber, round, monthLabel, todayIST, LABEL,
-  categoryIdFor, liftGroupFor, liftExpenseEndMonth, buildContext, prepareExtras, extrasForUnit, maskedDues,
+  categoryIdFor, liftGroupFor, liftsOf, liftExpenseEndMonth, buildContext, prepareExtras, extrasForUnit, maskedDues,
   fyBounds, longDate, PARTICULARS
 } from './billing-core.js';
-import { DEFAULT_BILLING, DEFAULT_SITE, OCTOBER_2026_BILL } from './defaults.js';
+import { DEFAULT_BILLING, DEFAULT_SITE, OCTOBER_2026_BILL, OPENING_DATE, PROFILE } from './defaults.js';
 import { auditIn, auditNow, diffFields } from './audit.js';
 
 /* ---------- financial year lock ---------- */
@@ -219,7 +219,7 @@ export async function addLiftExpense(fb, e, units, lastBilledMonth) {
   if (lastBilledMonth && e.startMonth <= lastBilledMonth) {
     throw new Error(`Bills up to ${monthLabel(lastBilledMonth)} are already generated. Recover this expense from a later month.`);
   }
-  const lifts = e.lift === 'CD' ? ['C', 'D'] : [e.lift];
+  const lifts = liftsOf(e.lift);
   const served = unitsServedBy(units, lifts);
   if (!served.length) throw new Error('No units are marked as served by this lift. Set the lift on each unit under Units → Open.');
   const ref = await F.addDoc(F.collection(db, 'liftExpenses'), {
@@ -532,10 +532,13 @@ export async function updateUnitDetails(fb, unitId, patch, reason = '') {
 /* ---------- one-time import ---------- */
 
 /**
- * Creates the units from data/dues.json with their balance as on 30 Sep 2026,
- * then (optionally) posts the October 2026 bill (arrears + Rs 6,500 other charges) for every unit.
+ * Creates the units from data/dues.json with their balance as on the opening date (OPENING_DATE in defaults.js),
+ * then (optionally, where the society has one: OCTOBER_2026_BILL) posts its one-off first bill for every unit.
  */
 export async function importOpening(fb, dues, { includeOctober = true } = {}, onProgress = () => {}) {
+  includeOctober = Boolean(includeOctober && OCTOBER_2026_BILL);
+  const od = OPENING_DATE;
+  const odText = new Date(od + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
   const { F, db, auth } = fb;
   const existing = await F.getDocs(F.collection(db, 'units'));
   if (!existing.empty) throw new Error('Units already exist. The opening import can only run once.');
@@ -550,18 +553,18 @@ export async function importOpening(fb, dues, { includeOctober = true } = {}, on
   const flush = async () => { if (ops) { await batch.commit(); batch = F.writeBatch(db); ops = 0; } };
 
   for (const [i, u] of dues.units.entries()) {
-    const opening = u.owner ?? 0;
+    const opening = Number(u.owner) || 0;
     batch.set(F.doc(db, 'units', u.id), {
       unit: u.unit, block: u.block, name: u.name || '', type: u.type, status: '',
-      balance: opening, interestDue: 0, bpm: u.bpm ?? null, unverified: u.owner === null || Boolean(u.verify),
+      balance: opening, interestDue: 0, bpm: u.bpm ?? null, unverified: u.owner === null || u.owner === undefined || Boolean(u.verify),
       category: categoryIdFor(u), liftGroup: liftGroupFor(u), constructionCost: null,
       charges: {}, active: true, order: i, updatedAt: F.serverTimestamp()
     });
     batch.set(F.doc(F.collection(db, 'units', u.id, 'ledger')), {
-      date: '2026-09-30',
-      particulars: u.owner === null
-        ? 'Opening balance as on 30 Sep 2026 – to be verified'
-        : 'Opening balance as on 30 Sep 2026 (arrears 1 Apr 2018 – 30 Sep 2026)',
+      date: od,
+      particulars: u.owner === null || u.owner === undefined
+        ? `Opening balance as on ${odText} – to be verified`
+        : `Opening balance as on ${odText}${PROFILE.openingNote || ''}`,
       receipt: '', debit: opening > 0 ? opening : 0, credit: opening < 0 ? -opening : 0, kind: 'opening',
       createdAt: F.serverTimestamp(), createdBy: uid
     });
@@ -570,7 +573,7 @@ export async function importOpening(fb, dues, { includeOctober = true } = {}, on
     onProgress(i + 1, dues.units.length * (includeOctober ? 2 : 1));
   }
   await flush();
-  await auditNow(fb, { action: 'opening.import', count: dues.units.length, amount: dues.units.reduce((s, u) => s + (Number(u.owner) || 0), 0), detail: `Opening balances as on 30 Sep 2026 for ${dues.units.length} units${includeOctober ? ', with the October 2026 bill' : ''}` });
+  await auditNow(fb, { action: 'opening.import', count: dues.units.length, amount: dues.units.reduce((s, u) => s + (Number(u.owner) || 0), 0), detail: `Opening balances as on ${odText} for ${dues.units.length} units${includeOctober ? ', with the October 2026 bill' : ''}` });
   await rebuildPublicDues(fb, dues.blocks);
 
   if (includeOctober) {
@@ -664,7 +667,7 @@ export async function reopenFinancialYear(fb, fy, reason, prevLock) {
 
 /* ---------- Tally ledger history (1 Apr 2018 to the takeover date) ---------- */
 
-export const TAKEOVER_DATE = '2026-09-30';
+export const TAKEOVER_DATE = OPENING_DATE;
 
 /** Saves each unit's Tally ledger (up to the takeover date) to units/{id}/history/tally. */
 export async function importTallyHistory(fb, data, units, onProgress = () => {}) {
@@ -767,13 +770,12 @@ export async function loadMergedLedgers(fb, units, pre = {}) {
 
 /* ---------- full Tally migration (export from the accountant's laptop) ---------- */
 
-/** Unit id from a Tally ledger name such as "C 402 Mr Chanchal Sakarde", "B-01 Rehana", "GF 05 …", "D 101 A …". */
+/** Unit id from a Tally ledger name, as the society's profile reads it (e.g. "C 402 Mr …" → C-402). */
 export function unitIdFromLedger(name) {
-  const m = String(name || '').toUpperCase().match(/^\s*(GF|A|B|C|D)\s*-?\s*0*(\d{1,3})\s*(?:([AB])(?![A-Z]))?(?![0-9])/);
-  if (!m) return null;
-  const [, pre, n, suf] = m;
-  return pre === 'B' || pre === 'GF' ? `${pre}-${String(Number(n)).padStart(2, '0')}` : `${pre}-${Number(n)}${suf || ''}`;
+  return PROFILE.ledgerUnitId(name);
 }
+/** The unit part at the start of a Tally ledger name (removed to get the member's name). */
+export const LEDGER_PREFIX = PROFILE.ledgerPrefix;
 
 /** Groups under which a ledger sits, nearest first (e.g. ["Sundry Debtors", "Current Assets"]). */
 export function groupChain(groups, parent) {

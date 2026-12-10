@@ -12,7 +12,7 @@
 import { fmt, esc } from './data.js';
 import { guardedDelete } from './recycle.js';
 import { unitsServedBy, addLiftExpense } from './accounts.js';
-import { LIFT_KINDS } from './billing-core.js';
+import { LIFT_KINDS, LIFT_GROUPS, LIFT_ALL, liftsOf, liftLabel } from './billing-core.js';
 
 export const EXPENSE_HEADS = [
   'Housekeeping and cleaning', 'Security', 'Electricity', 'Water and tanker', 'Lift maintenance and repair',
@@ -668,7 +668,6 @@ async function approveSheet(btn) {
 
 /* ----- recovering a lift expense from the members' bills ----- */
 
-const LIFT_NAMES = { C: 'C wing lift', D: 'D wing lift', CD: 'C & D wing lifts' };
 function prepareLift(e) {
   const f = $('#exd-lift');
   f.querySelector('[name=lr_kind]').innerHTML = LIFT_KINDS.map((k) => `<option ${/amc/i.test(e.description + e.category) && k === 'AMC' ? 'selected' : ''}>${esc(k)}</option>`).join('');
@@ -684,9 +683,9 @@ function liftPreview() {
   const f = $('#exd-lift'), e = open;
   if (!e || f.hidden) return;
   const l = f.querySelector('[name=lr_lift]').value, inst = Math.max(1, Math.min(24, Number(f.querySelector('[name=lr_inst]').value) || 1));
-  const n = unitsServedBy(ctx.units(), l === 'CD' ? ['C', 'D'] : [l]).length;
+  const n = unitsServedBy(ctx.units(), liftsOf(l)).length;
   const share = n ? e.amount / n : 0;
-  $('#exd-lift-preview').innerHTML = n ? `Shared equally by <strong>${n} units</strong> served by the ${esc(LIFT_NAMES[l])}: about ${money(share)} each${inst > 1 ? `, ${money(share / inst)} a month for ${inst} months` : ''}, on their bills from ${esc(monthName(f.querySelector('[name=lr_start]').value || todayIST().slice(0, 7)))}.`
+  $('#exd-lift-preview').innerHTML = n ? `Shared equally by <strong>${n} units</strong> served by the ${esc(liftLabel(l))}: about ${money(share)} each${inst > 1 ? `, ${money(share / inst)} a month for ${inst} months` : ''}, on their bills from ${esc(monthName(f.querySelector('[name=lr_start]').value || todayIST().slice(0, 7)))}.`
     : 'No units are set as served by this lift (Units → Open → Served by lift).';
 }
 async function recoverLift(btn) {
@@ -694,17 +693,17 @@ async function recoverLift(btn) {
   const lift = f.querySelector('[name=lr_lift]').value, kind = f.querySelector('[name=lr_kind]').value;
   const startMonth = f.querySelector('[name=lr_start]').value, instalments = Math.max(1, Math.min(24, Number(f.querySelector('[name=lr_inst]').value) || 1));
   if (!startMonth) return ctx.setMsg(form, 'Choose the bill month to start from.');
-  const n = unitsServedBy(ctx.units(), lift === 'CD' ? ['C', 'D'] : [lift]).length;
-  if (!confirm(`Add ${money(e.amount)} (${kind}) to the bills of the ${n} units served by the ${LIFT_NAMES[lift]}, from the ${monthName(startMonth)} bill${instalments > 1 ? ` over ${instalments} months` : ''}?`)) return;
+  const n = unitsServedBy(ctx.units(), liftsOf(lift)).length;
+  if (!confirm(`Add ${money(e.amount)} (${kind}) to the bills of the ${n} units served by the ${liftLabel(lift)}, from the ${monthName(startMonth)} bill${instalments > 1 ? ` over ${instalments} months` : ''}?`)) return;
   await ctx.busy(btn, async () => {
     try {
       const last = await ctx.reloadBilling();
       const r = await addLiftExpense(ctx.fb, { date: e.date, lift, kind, description: `${e.description || e.category} (voucher ${e.voucherNo})`, vendor: e.payee,
         invoiceNo: e.billNo || '', paidRef: e.payRef || '', amount: e.amount, startMonth, instalments, expenseId: e.id, voucherNo: e.voucherNo }, ctx.units(), last);
       const { F, db } = ctx.fb;
-      const recovery = { lift, liftName: LIFT_NAMES[lift], kind, startMonth, instalments, units: r.units, perUnit: Math.round((e.amount / r.units) * 100) / 100 };
+      const recovery = { lift, liftName: liftLabel(lift), kind, startMonth, instalments, units: r.units, perUnit: Math.round((e.amount / r.units) * 100) / 100 };
       await F.updateDoc(F.doc(db, 'expenses', e.id), { liftExpenseId: r.id, recovery });
-      await logStep(e.id, 'to members’ bills', `${LIFT_NAMES[lift]}: ${r.units} units × ${money(recovery.perUnit)} from ${monthName(startMonth)}${instalments > 1 ? ` over ${instalments} months` : ''}`);
+      await logStep(e.id, 'to members’ bills', `${liftLabel(lift)}: ${r.units} units × ${money(recovery.perUnit)} from ${monthName(startMonth)}${instalments > 1 ? ` over ${instalments} months` : ''}`);
       await loadList();
       openExpense(list.find((x) => x.id === e.id));
       ctx.setMsg(form, `Added to the members’ bills from ${esc(monthName(startMonth))}. See Lift → Lift expense register.`, true);

@@ -82,7 +82,15 @@ export const accessEnded = (rec) => { const t = accessEnds(rec); return Boolean(
  */
 export const OPERATOR_ROLES = ['Chairman', 'Treasurer'];
 export const READ_ONLY_PERMS = ['view', 'auditTrail', 'directory'];
-export const operates = (rec) => isCommitteeRecord(rec) && (rec.operates === true || (rec.operates !== false && OPERATOR_ROLES.includes(rec.role)));
+/**
+ * 4.0: Website administrator (kind 'webadmin'): operates like the Chairman and the Treasurer, to maintain the website,
+ * but is not an elected committee member: no committee undertaking, no M-20 bond, not listed in the managing
+ * committee, and doesn't decide applications to view the accounts. Created once in the Firebase console.
+ */
+export const isWebAdmin = (rec) => Boolean(rec) && rec.kind === 'webadmin' && rec.active !== false;
+/** An elected committee member (the committee's duties). */
+export const isElectedCommittee = (rec) => isCommitteeRecord(rec) && rec.kind !== 'webadmin';
+export const operates = (rec) => isCommitteeRecord(rec) && (rec.kind === 'webadmin' || rec.operates === true || (rec.operates !== false && OPERATOR_ROLES.includes(rec.role)));
 export const readOnlyCommittee = (rec) => isCommitteeRecord(rec) && !operates(rec);
 
 export function can(rec, perm) {

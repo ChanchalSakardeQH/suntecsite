@@ -120,3 +120,73 @@ export const OCTOBER_2026_BILL = {
   periodTo: '2026-09-30',
   extras: [{ code: 'others', amount: 6500 }]
 };
+
+/* ---------- Society profile (engine 4.0) ----------
+ * What makes this society's premises, numbering and history its own. The shared code reads it from here, so the
+ * same software serves societies with wings, shops or several buildings. */
+
+/** Day of the opening balances (the website's accounts start the day after). */
+export const OPENING_DATE = '2026-09-30';
+
+/** Demand notices already served, printed as references on later notices (Notices → Recovery). */
+export const DEMAND_NOTICES = [
+  { date: '2026-01-17', label: '1st Demand Notice', labelMr: 'पहिली मागणी नोटीस' },
+  { date: '2026-10-22', label: '2nd Demand Notice', labelMr: 'दुसरी मागणी नोटीस' }
+];
+
+export const PROFILE = {
+  /** Receipt numbers: SS/2026-27/0001. */
+  receiptPrefix: 'SS',
+  /** Bill number part from the unit label: "C 402" → "C402" (bill no. C402/01112026). */
+  billUnit: (label) => String(label).replace(/\s+/g, ''),
+  premisesTypes: ['Residential Flat', 'Residential, using as Commercial', 'Commercial Office', 'Hotel Terrace', 'Ground-Floor Shop', 'Basement Shop'],
+  /** Units whose charge category isn't obvious from their premises type. */
+  unitCategory: { 'D-101A': 'DCLINIC', 'D-101B': 'DCLINIC', 'D-201': 'DCOM', 'D-202': 'DCOM' },
+  /** Charge category from the premises type (and wing), when the unit has none set. */
+  categoryFor(unit) {
+    const t = unit.type || '';
+    if (t === 'Residential Flat') return 'RES';
+    if (t === 'Residential, using as Commercial') return 'RESCOM';
+    if (t === 'Commercial Office') return unit.block === 'D' ? 'DCOM' : 'RESCOM';
+    if (t === 'Hotel Terrace') return 'DCOM';
+    if (/Shop/.test(t)) return 'SHOP_DRY';
+    return 'RES';
+  },
+  /** Lifts: each unit is served by at most one group. */
+  lifts: { C: 'C wing lift', D: 'D wing lift' },
+  /** A lift expense or MMC line shared by the units of all lifts: its code and name. */
+  liftsAll: 'CD',
+  liftsAllLabel: 'C & D wing lifts',
+  liftsAllOption: 'Both lifts',
+  /** Which lift serves a unit with no lift set on it. */
+  liftFor(unit) {
+    if (unit.block === 'C') return unit.hasLift === false ? '' : 'C';
+    if (unit.block === 'D') return 'D';
+    return '';
+  },
+  /** Shops (their unit files are filed as shops, and their old receipts as shop receipts). */
+  isShop: (unitId) => /^(B|GF)-/.test(unitId),
+  /** Adding a unit: 'code' = the unit number as printed, e.g. GF 21 or C 504. */
+  addUnit: 'code',
+  /** Premises type picked when a unit is added in these blocks. */
+  typeForBlock: { GF: 'Ground-Floor Shop', B: 'Basement Shop' },
+  /** Unit id from a Tally ledger name such as "C 402 Mr Chanchal Sakarde", "B-01 Rehana", "GF 05 …", "D 101 A …". */
+  ledgerPrefix: /^\s*(GF|A|B|C|D)\s*-?\s*\d+\s*[AB]?(?![A-Za-z])\s*/i,
+  ledgerUnitId(name) {
+    const m = String(name || '').toUpperCase().match(/^\s*(GF|A|B|C|D)\s*-?\s*0*(\d{1,3})\s*(?:([AB])(?![A-Z]))?(?![0-9])/);
+    if (!m) return null;
+    const [, pre, n, suf] = m;
+    return pre === 'B' || pre === 'GF' ? `${pre}-${String(Number(n)).padStart(2, '0')}` : `${pre}-${Number(n)}${suf || ''}`;
+  },
+  /** Opening balances: words after "Opening balance as on <date>". */
+  /** First year of the books kept month by month (Tally from 1 April 2018, then these accounts). */
+  booksFrom: '2018-04-01',
+  openingNote: ' (arrears 1 Apr 2018 – 30 Sep 2026)',
+  /** Records from before these accounts that this society has (each shows its import box and pages). */
+  history: { auditedAccounts: true, pastReceipts: true, approvedPlan: true, octoberBill: true, pastInterest: true },
+  /** Interest rate periods offered by “Fill in”, oldest first. */
+  interestDraft: [
+    { from: '2013-04-13', rate: 18, ref: 'Members’ meeting 13/04/2013 (Ref. RES_PASSED/130413/002, item 9): 18% per year for late payment, i.e. beyond the calendar month, effective April 2013; continued with the maintenance of the AGM of 25/01/2015 (minutes 25/02/2015, effective 01/04/2015)' },
+    { from: '2026-07-01', rate: 12, ref: 'MCS (Amendment) Rules, 2026, Rule 106C-12(4)-6 (notified 18/07/2026): maximum 12% simple p.a.; maintenance unchanged as per the AGM of 25/01/2015; General Body resolution dated __' }
+  ]
+};

@@ -9,6 +9,7 @@
  */
 import { esc } from './data.js';
 import { money, ddmmyyyy, amountInWords } from './billing-core.js';
+import { DEMAND_NOTICES } from './defaults.js';
 
 const DEV = '०१२३४५६७८९';
 const toDev = (s) => String(s).replace(/[0-9]/g, (d) => DEV[d]);
@@ -29,10 +30,8 @@ export function interestClauses(periods) {
   };
 }
 
-export const DEFAULT_PREVIOUS = [
-  { date: '2026-01-17', label: '1st Demand Notice', labelMr: 'पहिली मागणी नोटीस' },
-  { date: '2026-10-22', label: '2nd Demand Notice', labelMr: 'दुसरी मागणी नोटीस' }
-];
+/** Demand notices already served (defaults.js), printed as references on later notices. */
+export const DEFAULT_PREVIOUS = DEMAND_NOTICES.map((n) => ({ ...n }));
 
 const premises = (type) => /shop/i.test(type || '') ? ['Shop', 'दुकान'] : /office|commercial|hotel/i.test(type || '') ? ['Office', 'ऑफिस'] : ['Flat', 'फ्लॅट'];
 const join = (list, and) => list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} ${and} ${list.at(-1)}`;
