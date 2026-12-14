@@ -118,7 +118,8 @@ export const OCTOBER_2026_BILL = {
   billDate: '2026-10-01',
   periodFrom: '2018-04-01',
   periodTo: '2026-09-30',
-  extras: [{ code: 'others', amount: 6500 }]
+  // 4.6.1: the Deemed Conveyance legal fees, one time per member (work order of 27/09/2026)
+  extras: [{ code: 'conveyance', amount: 6500, detail: 'One-time charge per member for the Deemed Conveyance' }]
 };
 
 /* ---------- Society profile (engine 4.0) ----------
@@ -135,6 +136,10 @@ export const DEMAND_NOTICES = [
 ];
 
 export const PROFILE = {
+  /** 4.6.1: bill lines to read under another head. The October 2026 bills carry the one-time ₹6,500 for the Deemed
+   * Conveyance as "Any Others Charges"; they are shown (bill, explanation, ledger, later bills) as the Deemed
+   * Conveyance Legal Fees. Nothing is charged again; the stored bills are not changed. */
+  billLineFixes: [{ month: '2026-10', from: 'others', to: 'conveyance', detail: 'One-time charge per member for the Deemed Conveyance' }],
   /** Receipt numbers: SS/2026-27/0001. */
   receiptPrefix: 'SS',
   /** Bill number part from the unit label: "C 402" → "C402" (bill no. C402/01112026). */
