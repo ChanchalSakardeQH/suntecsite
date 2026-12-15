@@ -159,6 +159,8 @@ export const PROFILE = {
   },
   /** Lifts: each unit is served by at most one group. */
   lifts: { C: 'C wing lift', D: 'D wing lift' },
+  /** 4.8.0: words that pick a lift's expenses for the Lift account (the committee can change them on that page). */
+  liftWords: { C: 'ANUSAYA, C wing lift, C-wing lift', D: 'D wing lift, D-wing lift' },
   /** A lift expense or MMC line shared by the units of all lifts: its code and name. */
   liftsAll: 'CD',
   liftsAllLabel: 'C & D wing lifts',
