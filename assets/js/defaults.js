@@ -160,7 +160,13 @@ export const PROFILE = {
   /** Lifts: each unit is served by at most one group. */
   lifts: { C: 'C wing lift', D: 'D wing lift' },
   /** 4.8.0: words that pick a lift's expenses for the Lift account (the committee can change them on that page). */
-  liftWords: { C: 'ANUSAYA, C wing lift, C-wing lift', D: 'D wing lift, D-wing lift' },
+  liftWords: { C: 'ANUSAYA, C wing lift, C-wing lift, 160250405755', D: 'D wing lift, D-wing lift' },
+  /** 4.8.2: the Society's MSEDCL meters (consumer no. → what it supplies; lift: the lift it is for). */
+  electricityMeters: {
+    '160250405739': { name: 'Common Society Lights' },
+    '160250405755': { name: 'C-Wing Lift', lift: 'C' },
+    '160250405747': { name: 'Common Society Water Pump' }
+  },
   /** A lift expense or MMC line shared by the units of all lifts: its code and name. */
   liftsAll: 'CD',
   liftsAllLabel: 'C & D wing lifts',
