@@ -6,9 +6,9 @@ export const DEFAULT_SITE = {
     name: 'SUNSHREE SUNTEC CO - OP. HSG. SOC. LTD.',
     regd: 'Regd. No. PNA / PNA (4) / HSG (TC) /12471/ 2012-13 Dt. 30-10-2012',
     address: 'S. No. 19/2, 20/1, NIBM Road, Kondhwa Khurd, Pune - 411 048.',
-    email: 'sunshreesuntec@gmail.com',
+    email: 'sunshreesuntec@gmail.com',   // society.json → "email" (later: Admin → Website → Contact)
     website: 'www.sunshreesuntec.com',
-    contactNo: ''
+    contactNo: ''   // society.json → "phone" (later: Admin → Website → Contact)
   },
   bank: {
     name: 'IDBI BANK, NIBM Road, Kondhwa, Pune - 411 048.',
